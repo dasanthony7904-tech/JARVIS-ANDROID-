@@ -18,6 +18,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -70,7 +71,7 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 fun JarvisScreen(onSpeak: (String, String) -> Unit) {
-
+val context = LocalContext.current
     var language by remember { mutableStateOf("en") }
     var heard by remember { mutableStateOf("Waiting for your command...") }
     var reply by remember { mutableStateOf("Good day. JARVIS systems are ready.") }
@@ -205,9 +206,9 @@ fun JarvisScreen(onSpeak: (String, String) -> Unit) {
         Button(
             onClick = {
                 val granted = ContextCompat.checkSelfPermission(
-                    androidx.compose.ui.platform.LocalContext.current,
-                    Manifest.permission.RECORD_AUDIO
-                ) == PackageManager.PERMISSION_GRANTED
+    context,
+    Manifest.permission.RECORD_AUDIO
+) == PackageManager.PERMISSION_GRANTED
 
                 if (granted) {
                     launchSpeech(language, speechLauncher)
