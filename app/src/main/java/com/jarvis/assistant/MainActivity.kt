@@ -1,4 +1,3 @@
-
 package com.jarvis.assistant
 
 import android.Manifest
@@ -6,6 +5,8 @@ import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.speech.RecognizerIntent
 import android.speech.tts.TextToSpeech
 import androidx.activity.ComponentActivity
@@ -19,21 +20,31 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import org.json.JSONObject
+import java.net.HttpURLConnection
+import java.net.URL
 import java.util.Locale
+import java.util.concurrent.Executors
+
+private const val JARVIS_API =
+    "https://jarvis-ai-brainl.dasanthony7904.workers.dev"
 
 private val Cyan = Color(0xFF00E5FF)
 private val Dark = Color(0xFF061321)
 
 class MainActivity : ComponentActivity() {
+
     private var tts: TextToSpeech? = null
+    private val executor = Executors.newSingleThreadExecutor()
+    private val mainHandler = Handler(Looper.getMainLooper())
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -45,35 +56,109 @@ class MainActivity : ComponentActivity() {
         }
 
         setContent {
-            JarvisScreen { message, lang ->
-                tts?.language = if (lang == "hi") {
-                    Locale("hi", "IN")
-                } else {
-                    Locale("en", "IN")
+            JarvisScreen(
+                onAsk = { message, callback ->
+                    askJarvis(message, callback)
+                },
+                onSpeak = { message, lang ->
+                    tts?.language = if (lang == "hi") {
+                        Locale("hi", "IN")
+                    } else {
+                        Locale("en", "IN")
+                    }
+
+                    tts?.speak(
+                        message,
+                        TextToSpeech.QUEUE_FLUSH,
+                        null,
+                        "jarvis"
+                    )
+                }
+            )
+        }
+    }
+
+    private fun askJarvis(
+        message: String,
+        callback: (String) -> Unit
+    ) {
+        executor.execute {
+            var answer = "Sorry, I could not connect to JARVIS AI."
+
+            try {
+                val connection =
+                    URL(JARVIS_API).openConnection() as HttpURLConnection
+
+                connection.requestMethod = "POST"
+                connection.connectTimeout = 20000
+                connection.readTimeout = 30000
+                connection.doOutput = true
+                connection.setRequestProperty(
+                    "Content-Type",
+                    "application/json"
+                )
+
+                val requestBody = JSONObject()
+                    .put("message", message)
+                    .toString()
+
+                connection.outputStream.use {
+                    it.write(requestBody.toByteArray(Charsets.UTF_8))
                 }
 
-                tts?.speak(
-                    message,
-                    TextToSpeech.QUEUE_FLUSH,
-                    null,
-                    "jarvis"
-                )
+                val status = connection.responseCode
+
+                val stream = if (status in 200..299) {
+                    connection.inputStream
+                } else {
+                    connection.errorStream
+                }
+
+                val response = stream.bufferedReader().use {
+                    it.readText()
+                }
+
+                val result = JSONObject(response)
+
+                answer = if (status in 200..299) {
+                    result.optString("reply", "No reply received.")
+                } else {
+                    "AI error: " +
+                        result.optString("error", "Request failed")
+                }
+
+                connection.disconnect()
+
+            } catch (e: Exception) {
+                answer = "Connection error: ${e.message}"
+            }
+
+            mainHandler.post {
+                callback(answer)
             }
         }
     }
 
     override fun onDestroy() {
         tts?.shutdown()
+        executor.shutdown()
         super.onDestroy()
     }
 }
 
 @Composable
-fun JarvisScreen(onSpeak: (String, String) -> Unit) {
+fun JarvisScreen(
+    onAsk: (String, (String) -> Unit) -> Unit,
+    onSpeak: (String, String) -> Unit
+) {
     val context = LocalContext.current
+
     var language by remember { mutableStateOf("en") }
     var heard by remember { mutableStateOf("Waiting for your command...") }
-    var reply by remember { mutableStateOf("Good day. JARVIS systems are ready.") }
+    var reply by remember {
+        mutableStateOf("Good day. JARVIS AI systems are ready.")
+    }
+    var loading by remember { mutableStateOf(false) }
 
     val speechLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -82,16 +167,19 @@ fun JarvisScreen(onSpeak: (String, String) -> Unit) {
             val words = result.data?.getStringArrayListExtra(
                 RecognizerIntent.EXTRA_RESULTS
             )
+
             val phrase = words?.firstOrNull().orEmpty()
 
             if (phrase.isNotBlank()) {
                 heard = phrase
-                reply = if (language == "hi") {
-                    "Aapne kaha: $phrase"
-                } else {
-                    "You said: $phrase"
+                reply = "Thinking..."
+                loading = true
+
+                onAsk(phrase) { response ->
+                    reply = response
+                    loading = false
+                    onSpeak(response, language)
                 }
-                onSpeak(reply, language)
             }
         }
     }
@@ -148,7 +236,7 @@ fun JarvisScreen(onSpeak: (String, String) -> Unit) {
             contentAlignment = Alignment.Center
         ) {
             Text(
-                "J",
+                if (loading) "..." else "J",
                 color = Color.White,
                 fontSize = 105.sp,
                 fontWeight = FontWeight.Light
@@ -163,6 +251,7 @@ fun JarvisScreen(onSpeak: (String, String) -> Unit) {
                 onClick = { language = "en" },
                 label = { Text("ENGLISH") }
             )
+
             FilterChip(
                 selected = language == "hi",
                 onClick = { language = "hi" },
@@ -185,7 +274,7 @@ fun JarvisScreen(onSpeak: (String, String) -> Unit) {
 
                 Spacer(Modifier.height(18.dp))
 
-                Text("JARVIS", color = Cyan)
+                Text("JARVIS AI", color = Cyan)
                 Spacer(Modifier.height(8.dp))
                 Text(reply, color = Color.White)
             }
@@ -208,6 +297,7 @@ fun JarvisScreen(onSpeak: (String, String) -> Unit) {
                     )
                 }
             },
+            enabled = !loading,
             modifier = Modifier
                 .fillMaxWidth()
                 .height(58.dp),
@@ -217,13 +307,16 @@ fun JarvisScreen(onSpeak: (String, String) -> Unit) {
             ),
             shape = RoundedCornerShape(30.dp)
         ) {
-            Text("🎙  TAP TO SPEAK", fontWeight = FontWeight.Bold)
+            Text(
+                if (loading) "THINKING..." else "🎙  TALK TO JARVIS",
+                fontWeight = FontWeight.Bold
+            )
         }
 
         Spacer(Modifier.weight(1f))
 
         Text(
-            "JARVIS • ANDROID STARTER",
+            "JARVIS • AI CONNECTED",
             color = Color.Gray,
             fontSize = 10.sp
         )
@@ -250,3 +343,4 @@ private fun launchSpeech(
     } catch (_: Exception) {
     }
 }
+
